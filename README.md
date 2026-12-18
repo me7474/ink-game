@@ -12,6 +12,7 @@ Roblox team shooter where you paint the map in your team's ink. The full design 
 | `src/shared/Config/Paint.lua` | `ReplicatedStorage/Shared/Config/Paint` | ModuleScript |
 | `src/shared/PaintGrid.lua` | `ReplicatedStorage/Shared/PaintGrid` | ModuleScript |
 | `src/client/Paint/PaintRenderer.lua` | `StarterPlayer/StarterPlayerScripts/Paint/PaintRenderer` | ModuleScript |
+| `src/client/Paint/InkShader.lua` | `StarterPlayer/StarterPlayerScripts/Paint/InkShader` | ModuleScript |
 | `src/client/Paint/PaintPrototype.client.lua` | `StarterPlayer/StarterPlayerScripts/Paint/PaintPrototype` | LocalScript |
 | `tools/CreatePaintTestArea.lua` | paste into the Command Bar | (not a script) |
 | `tests/` | not used in Studio | Luau CLI tests |
@@ -22,6 +23,7 @@ Roblox team shooter where you paint the map in your team's ink. The full design 
 
 - **PaintGrid** (shared): the ownership grid. One `buffer` of `uint8` per surface (0 = neutral, 1 = team A, 2 = team B). It converts world position ↔ uv ↔ cell ↔ pixel and keeps per-team cell counts up to date as cells change, so reading coverage never loops over cells. It provides the spec's API: `worldToCell`, `cellToPixel`, `paintCircle`, `getCellAt`, `countCoverage`. From Milestone 2 the server runs the same module.
 - **PaintRenderer** (client): one `EditableImage` per surface, shown with a `SurfaceGui` and an `ImageLabel` on the paint face. If an image can't be created, that surface falls back to colored tiles, one per grid cell. It also has a debug overlay that draws the ownership grid on top of the paint.
+- **InkShader** (client): makes the paint look like thick, glossy ink (see "Ink look" below).
 - **PaintPrototype** (client): the Milestone 1 driver. It handles click-to-paint and the coverage overlay. Milestone 2 replaces it with networked paint.
 
 ## Setup
@@ -68,11 +70,11 @@ Check these:
 tests/run.sh path/to/luau
 ```
 
-This uses the standalone [Luau CLI](https://github.com/luau-lang/luau/releases) and small mocks of `Vector3` and `CFrame` to test PaintGrid's math: coordinate round-trips, circle painting, count bookkeeping against a full recount, edge clipping, coverage filtering and `getCellAt`.
+This uses the standalone [Luau CLI](https://github.com/luau-lang/luau/releases) and small mocks of `Vector3` and `CFrame` to test PaintGrid's math: coordinate round-trips, circle painting, count bookkeeping against a full recount, edge clipping, coverage filtering and `getCellAt`. It also tests InkShader: flat ink keeps the exact team color, lit rims are brighter, the shadow falls on the right side, splat shapes are deterministic, and shading part of a surface matches shading all of it.
 
 ## Known unknowns
 
-- **Top-face orientation.** Roblox doesn't document which way a SurfaceGui's "up" points on a part's Top face. `TopFaceRotation` in `Config/Paint.lua` (quarter turns, 0 to 3) sets it. The default is 2. If floor splats don't land under the cursor, press `O` in play until they do, then put the number the overlay shows into the config. Ownership and coverage are unaffected either way; only the picture is.
+- **Top-face orientation.** Roblox doesn't document which way a SurfaceGui's "up" points on a part's Top face. `TopFaceRotation` in `Config/Paint.lua` (quarter turns, 0 to 3) sets it. Testing in Studio showed **1** is correct. If floor splats ever stop landing under the cursor, press `O` in play until they do, then put the number the overlay shows into the config. Ownership and coverage are unaffected either way; only the picture is.
 - Roblox uploads only **one displayed EditableImage per frame**. Painting many surfaces in one frame shows up over several frames. Fewer, larger floor parts (up to 128 studs at 8 px/stud) help.
 
 ## Image quality and memory
@@ -85,6 +87,23 @@ This uses the standalone [Luau CLI](https://github.com/luau-lang/luau/releases) 
 | 8 | 128 studs | 2.4 MB | 9.6 MB |
 
 `MaxTotalPixels` (4.2M px, about 16 MB) caps the total; surfaces past it fall back to tiles. Phones may need 4 px/stud; that's for the Milestone 9 mobile pass.
+
+## Ink look
+
+Roblox doesn't let game scripts set `SurfaceAppearance` normal or roughness maps at runtime: those properties are `PluginSecurity`. So paint can't have real reflections. Instead, `InkShader` bakes the lighting into the paint image:
+
+- Each image surface keeps a per-pixel team mask. Splats are stamped into it with wobbly edges and a few droplets. Each splat's shape comes from its position, so every client draws it the same way.
+- A blur of the mask gives a height field: raised in the middle, sloping down at the edges. The shader lights that with the sun's direction (`Lighting:GetSunDirection()`). The result is highlights on rims facing the sun, darker rims facing away, and a soft drop shadow on the bare floor.
+- Flat ink interiors are exactly the team color.
+- Re-shading is queued and spread across frames: `ShadePixelsPerFrame` in `Config/Paint`. The panel shows the ms per frame it costs and how many pixels are waiting.
+
+Tune it with `Config/Paint.Look`: rim width, bump, highlight strength and tightness, rim darkening, shadow, edge wobble, droplets. The highlights are baked in, so they don't slide as the camera moves.
+
+To preview the shader outside Studio (writes a PNG):
+
+```bash
+INK_PREVIEW=1 tests/run.sh path/to/luau | python3 tests/preview.py ink.png
+```
 
 ## Changes from the spec layout
 - Added `Shared/Config/Paint.lua` to hold paint settings: pixel and cell density, the pixel budget, tag names.

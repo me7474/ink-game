@@ -22,11 +22,31 @@ return {
 	MaxTotalPixels = 4 * 1024 * 1024,
 
 	-- Quarter turns applied to the SurfaceGui canvas on Top / Bottom faces.
-	-- Roblox doesn't document their orientation, so this is set by testing:
-	-- if floor splats don't land under the cursor, press O in the prototype to
+	-- Roblox doesn't document their orientation, so this was set by testing
+	-- in Studio (1 = correct). If it ever breaks, press O in the prototype to
 	-- cycle 0-3 and put the value that works here.
-	TopFaceRotation = 2,
+	TopFaceRotation = 1,
 	BottomFaceRotation = 0,
+
+	-- How the ink looks (client only, see Paint/InkShader). Lighting is baked
+	-- into the paint image: raised rims, highlights, a drop shadow.
+	Look = {
+		EdgeSoftness = 3, -- px: width of the rounded rim (at 8 px/stud, 3 = ~0.4 stud)
+		Bump = 3, -- how steep the rim looks
+		Specular = 1, -- highlight strength
+		Shininess = 16, -- higher = smaller, sharper highlights
+		RimDarken = 0.25, -- darker outer rim, 0 = off
+		ShadowPixels = 2, -- drop shadow offset
+		ShadowStrength = 0.35, -- 0 = no shadow
+		Wobble = 0.22, -- irregular splat edges, 0 = perfect circles
+		Droplets = true, -- small drops around splats
+	},
+
+	-- Max pixels re-shaded per frame across all surfaces. Bigger paint bursts
+	-- spread over several frames instead of causing a hitch. Measured outside
+	-- Roblox: ~0.4 ms per 1000 px interpreted, ~0.1 ms with native codegen.
+	-- One 3-stud splat at 8 px/stud is ~5000 px.
+	ShadePixelsPerFrame = 20000,
 
 	-- Set true to force the tile fallback everywhere (for testing it).
 	ForceFallbackRenderer = false,

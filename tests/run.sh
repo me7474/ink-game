@@ -20,5 +20,8 @@ prep "$ROOT/src/shared/PaintGrid.lua" "$BUILD/PaintGrid.luau"
 prep "$ROOT/src/shared/Config/Teams.lua" "$BUILD/Config/Teams.luau"
 prep "$ROOT/src/shared/Config/Paint.lua" "$BUILD/Config/Paint.luau"
 prep "$ROOT/tests/PaintGrid.spec.luau" "$BUILD/spec.luau"
-# Config modules live one folder down, so their own requires (none today) would differ; fine for now.
+cp "$ROOT/src/client/Paint/InkShader.lua" "$BUILD/InkShader.luau"
+{ [ "${INK_PREVIEW:-}" = 1 ] && echo "INK_PREVIEW = true"; cat "$ROOT/tests/InkShader.spec.luau"; } > "$BUILD/ink.luau"
+
 "$LUAU" "$BUILD/spec.luau"
+"$LUAU" "$BUILD/ink.luau"

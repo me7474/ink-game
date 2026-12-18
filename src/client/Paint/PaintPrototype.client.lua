@@ -241,7 +241,7 @@ local label = Instance.new("TextLabel")
 label.Name = "Stats"
 label.AnchorPoint = Vector2.new(0, 0)
 label.Position = UDim2.fromOffset(12, 12)
-label.Size = UDim2.fromOffset(470, 168)
+label.Size = UDim2.fromOffset(470, 186)
 label.BackgroundColor3 = Color3.new(0, 0, 0)
 label.BackgroundTransparency = 0.35
 label.BorderSizePixel = 0
@@ -298,6 +298,7 @@ local function updateOverlay()
 			.. (if stats.debugPixels > 0 then ` (+{formatPixels(stats.debugPixels)} grid)` else ""),
 		`Floor rotation: {PaintGrid.getFaceRotation("Top")} (O to cycle)   Density: {PaintConfig.PixelsPerStud} px/stud`,
 		`Last paint: {string.format("%.2f", lastPaintMs)} ms, {lastChanged} cells changed`,
+		`Ink shading: {string.format("%.2f", stats.lastShadeMs)} ms/frame, {formatPixels(stats.pendingShadePixels)} px queued`,
 		"[LMB] paint [Q] team [ [ / ] ] brush [G] grid [P] storm [R] reset",
 	}
 	label.Text = table.concat(lines, "\n")

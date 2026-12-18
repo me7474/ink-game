@@ -174,9 +174,10 @@ end)
 test("oversized part is clamped to the image limit", function()
 	local big = makePart("Big", Vector3.new(400, 1, 100), CFrame.new(0, 0, 0), {}, {})
 	local s = PaintGrid.newSurface(big, "Big", "Top", false)
-	eq(s.imageW, 1024)
-	eq(s.imageH, 256)
-	eq(s.cellsX, 400)
+	-- Which side is "width" depends on TopFaceRotation, so check both ways.
+	eq(math.max(s.imageW, s.imageH), 1024)
+	eq(math.min(s.imageW, s.imageH), 256)
+	eq(s.cellsX * s.cellsY, 400 * 100)
 end)
 
 test("duplicate SurfaceId is rejected", function()

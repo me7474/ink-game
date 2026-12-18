@@ -2,6 +2,9 @@
 --
 -- Client-only visuals for paint. One EditableImage per paintable surface,
 -- shown through a SurfaceGui + ImageLabel on the surface's PaintFace.
+-- Each image surface also keeps a per-pixel team mask; splats are stamped into
+-- the mask and InkShader turns the changed area into glossy ink a few frames
+-- at most later (re-shading is spread over frames, see ShadePixelsPerFrame).
 --
 -- If an EditableImage can't be created (device memory budget exhausted,
 -- API disabled for the experience, or our own MaxTotalPixels cap reached), the
@@ -16,6 +19,7 @@
 -- Fewer, larger floor parts (up to the 1024px limit) reduce this lag.
 
 local AssetService = game:GetService("AssetService")
+local Lighting = game:GetService("Lighting")
 local ReplicatedStorage = game:GetService("ReplicatedStorage")
 local RunService = game:GetService("RunService")
 
@@ -23,6 +27,7 @@ local Shared = ReplicatedStorage:WaitForChild("Shared")
 local PaintGrid = require(Shared:WaitForChild("PaintGrid"))
 local PaintConfig = require(Shared.Config:WaitForChild("Paint"))
 local Teams = require(Shared.Config:WaitForChild("Teams"))
+local InkShader = require(script.Parent:WaitForChild("InkShader"))
 
 type Surface = PaintGrid.Surface
 
@@ -33,6 +38,9 @@ type View = {
 	-- image mode
 	image: EditableImage?,
 	pixelsPerStud: number,
+	mask: buffer?, -- u8 team id per pixel
+	shadeParams: InkShader.Params?,
+	dirty: { number }?, -- {x0, y0, x1, y1} still to re-shade, inclusive
 	-- fallback mode
 	tiles: { [number]: Frame }?,
 	-- grid debug overlay
@@ -49,6 +57,49 @@ local debugPixels = 0
 local gridDebugVisible = false
 
 local CLEAR = Color3.new(0, 0, 0)
+
+local look = PaintConfig.Look
+local influence = InkShader.influenceRadius(look)
+local pendingPixels = 0
+local lastShadeMs = 0
+
+-- Team colors as 0..255 bytes, for the shader.
+local teamBytes = {}
+for _, teamId in Teams.List do
+	local c = Teams.getColor(teamId)
+	teamBytes[teamId] = { math.floor(c.R * 255), math.floor(c.G * 255), math.floor(c.B * 255) }
+end
+
+-- The sun's direction in the surface's image space (x right, y down, z out).
+-- Faces turned away from the sun still get a gentle light from the front.
+local function lightForSurface(surface: Surface): { number }
+	local cf = surface.part.CFrame
+	local sun = Lighting:GetSunDirection()
+	if sun.Y < 0.2 then
+		sun = Vector3.new(-0.4, 0.8, -0.45).Unit -- night / low sun: a fixed key light
+	end
+	local lx = sun:Dot(cf:VectorToWorldSpace(surface.uAxis))
+	local ly = sun:Dot(cf:VectorToWorldSpace(surface.vAxis))
+	local lz = math.max(0.45, sun:Dot(cf:VectorToWorldSpace(surface.normal)))
+	local len = math.sqrt(lx * lx + ly * ly + lz * lz)
+	return { lx / len, ly / len, lz / len }
+end
+
+-- Adds a pixel rect to a view's re-shade queue (merged into one rect).
+local function markDirty(view: View, x0: number, y0: number, x1: number, y1: number)
+	local surface = view.surface
+	x0, y0 = math.max(0, x0), math.max(0, y0)
+	x1, y1 = math.min(surface.imageW - 1, x1), math.min(surface.imageH - 1, y1)
+	if x1 < x0 or y1 < y0 then
+		return
+	end
+	local d = view.dirty
+	if d then
+		view.dirty = { math.min(d[1], x0), math.min(d[2], y0), math.max(d[3], x1), math.max(d[4], y1) }
+	else
+		view.dirty = { x0, y0, x1, y1 }
+	end
+end
 
 --------------------------------------------------------------------------------
 -- Helpers
@@ -136,7 +187,7 @@ local function syncTilesInRect(view: View, x0: number, y0: number, x1: number, y
 end
 
 -- Writes the ownership grid into an RGBA buffer, scaled to width x height.
--- Used for the debug overlay (1:1) and for redrawing from a snapshot.
+-- Used for the grid debug overlay.
 local function gridToPixels(surface: Surface, width: number, height: number, alpha: number, darken: number): buffer
 	local pixels = buffer.create(width * height * 4)
 	local cells, cellsX, cellsY = surface.cells, surface.cellsX, surface.cellsY
@@ -224,14 +275,49 @@ local function refreshDebugOverlay(view: View)
 	view.debugDirty = false
 end
 
--- Debug overlays update at most once per frame, however many splats land.
-RunService.Heartbeat:Connect(function()
-	if not gridDebugVisible then
-		return
-	end
+-- Re-shades queued rects, top rows first, within the per-frame pixel budget.
+local function processShading()
+	local budget = PaintConfig.ShadePixelsPerFrame
+	local t0 = os.clock()
+	local pending = 0
 	for _, view in views do
-		if view.debugDirty then
-			refreshDebugOverlay(view)
+		local d = view.dirty
+		if d and view.image and view.mask and view.shadeParams then
+			local width = d[3] - d[1] + 1
+			if budget > 0 then
+				local rows = math.max(1, budget // width)
+				local bandEnd = math.min(d[4], d[2] + rows - 1)
+				local surface = view.surface
+				local pixels = InkShader.shade(view.mask, surface.imageW, surface.imageH, d[1], d[2], d[3], bandEnd, view.shadeParams)
+				view.image:WritePixelsBuffer(Vector2.new(d[1], d[2]), Vector2.new(width, bandEnd - d[2] + 1), pixels)
+				budget -= width * (bandEnd - d[2] + 1)
+				if bandEnd >= d[4] then
+					view.dirty = nil
+				else
+					d[2] = bandEnd + 1
+				end
+			end
+			local left = view.dirty
+			if left then
+				pending += (left[3] - left[1] + 1) * (left[4] - left[2] + 1)
+			end
+		end
+	end
+	pendingPixels = pending
+	if budget < PaintConfig.ShadePixelsPerFrame then
+		lastShadeMs = (os.clock() - t0) * 1000
+	end
+end
+
+RunService.Heartbeat:Connect(function()
+	processShading()
+
+	-- Debug overlays update at most once per frame, however many splats land.
+	if gridDebugVisible then
+		for _, view in views do
+			if view.debugDirty then
+				refreshDebugOverlay(view)
+			end
 		end
 	end
 end)
@@ -253,6 +339,9 @@ function PaintRenderer.attach(surface: Surface)
 		mode = "fallback",
 		image = nil,
 		pixelsPerStud = PaintGrid.studsToPixels(surface, 1),
+		mask = nil,
+		shadeParams = nil,
+		dirty = nil,
 		tiles = nil,
 		debugImage = nil,
 		debugLabel = nil,
@@ -277,6 +366,8 @@ function PaintRenderer.attach(surface: Surface)
 		makeImageLabel(gui, image, 1)
 		view.mode = "image"
 		view.image = image
+		view.mask = buffer.create(surface.imageW * surface.imageH)
+		view.shadeParams = { look = look, colors = teamBytes, light = lightForSurface(surface) }
 		imagePixels += pixelCount
 	else
 		view.mode = "fallback"
@@ -321,16 +412,19 @@ function PaintRenderer.drawSplat(surface: Surface, u: number, v: number, radiusS
 	end
 
 	if view.mode == "image" then
-		local image = view.image :: EditableImage
 		local px, py = PaintGrid.uvToPixel(surface, u, v)
-		local radiusPx = math.max(1, math.round(radiusStuds * view.pixelsPerStud))
-		if team == Teams.Neutral then
-			-- Erase.
-			image:DrawCircle(Vector2.new(px, py), radiusPx, CLEAR, 1, Enum.ImageCombineType.Overwrite)
-		else
-			-- AlphaBlend so anti-aliased edges blend over existing ink instead of
-			-- punching a see-through ring into it.
-			image:DrawCircle(Vector2.new(px, py), radiusPx, Teams.getColor(team), 0, Enum.ImageCombineType.AlphaBlend)
+		local x0, y0, x1, y1 = InkShader.stamp(
+			view.mask :: buffer,
+			surface.imageW,
+			surface.imageH,
+			px,
+			py,
+			radiusStuds * view.pixelsPerStud,
+			team,
+			look
+		)
+		if x0 then
+			markDirty(view, x0 - influence, y0 - influence, x1 + influence, y1 + influence)
 		end
 	else
 		local cx, cy = u * surface.cellsX, v * surface.cellsY
@@ -349,6 +443,8 @@ function PaintRenderer.clear(surface: Surface)
 	end
 	if view.image then
 		clearImage(view.image)
+		buffer.fill(view.mask :: buffer, 0, 0)
+		view.dirty = nil
 	elseif view.tiles then
 		for _, tile in view.tiles do
 			tile.Visible = false
@@ -357,8 +453,9 @@ function PaintRenderer.clear(surface: Surface)
 	view.debugDirty = true
 end
 
--- Rebuilds the visuals from the ownership grid alone. Looks blocky (one block
--- per cell) on image surfaces; used after a full resync / late-join snapshot.
+-- Rebuilds the visuals from the ownership grid alone, e.g. after a full
+-- resync / late-join snapshot. Shapes follow the grid cells (the shader's rim
+-- softens the blocks a bit); splat details like droplets are lost.
 function PaintRenderer.redrawFromGrid(surface: Surface)
 	local view = views[surface]
 	if not view then
@@ -366,7 +463,17 @@ function PaintRenderer.redrawFromGrid(surface: Surface)
 	end
 	if view.image then
 		local w, h = surface.imageW, surface.imageH
-		view.image:WritePixelsBuffer(Vector2.zero, Vector2.new(w, h), gridToPixels(surface, w, h, 255, 1))
+		local mask = view.mask :: buffer
+		local cells, cellsX, cellsY = surface.cells, surface.cellsX, surface.cellsY
+		for py = 0, h - 1 do
+			local cellRow = math.min(cellsY - 1, (py + 0.5) * cellsY // h) * cellsX
+			local row = py * w
+			for px = 0, w - 1 do
+				local cellX = math.min(cellsX - 1, (px + 0.5) * cellsX // w)
+				buffer.writeu8(mask, row + px, buffer.readu8(cells, cellRow + cellX))
+			end
+		end
+		markDirty(view, 0, 0, w - 1, h - 1)
 	elseif view.tiles then
 		syncTilesInRect(view, 0, 0, surface.cellsX - 1, surface.cellsY - 1)
 	end
@@ -404,6 +511,8 @@ function PaintRenderer.getStats()
 		imagePixels = imagePixels,
 		debugPixels = debugPixels,
 		maxPixels = PaintConfig.MaxTotalPixels,
+		pendingShadePixels = pendingPixels,
+		lastShadeMs = lastShadeMs,
 	}
 end
 
