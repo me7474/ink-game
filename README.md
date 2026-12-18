@@ -101,10 +101,11 @@ This uses the standalone [Luau CLI](https://github.com/luau-lang/luau/releases) 
 - edges that are smooth at any distance, with no pixels
 
 How it works:
-- Splats are stamped into a per-surface mask: 1 sample per stud by default, the low-poly setting. `SamplesPerStud` is the main memory and speed knob.
+- Splats are stamped into a per-surface mask (2 samples per stud).
 - `InkMesher` blurs each team's mask and traces the outline with marching squares, so edges are smooth curves.
 - Inside the outline it builds a rounded bead, `Thickness` studs tall. Normals come from the bead's slope, so chunks join without seams. Flat areas are merged into long quads.
-- Each surface is split into 32×32-stud chunks, with one `EditableMesh` + `MeshPart` per chunk per team. Chunks touched by paint are rebuilt within `RebuildMsPerFrame`.
+- Each surface is split into 16×16-stud chunks, with one `EditableMesh` + `MeshPart` per chunk per team. Chunks touched by paint are rebuilt within `RebuildMsPerFrame`.
+- **Only recently painted chunks use editable memory.** A chunk that hasn't changed for `FreezeAfterSeconds` (1 s) is frozen: `AssetService:CreateDataModelContentAsync` turns its mesh into read-only content, `MeshPart:ApplyMesh` swaps that onto the part, and the EditableMesh is destroyed. Painting a frozen chunk builds a fresh EditableMesh from the mask. So the budget depends on how much is being painted at once, not on how much of the map is covered. If the budget does fill up, idle chunks freeze right away and new paint waits a frame or two.
 - The ink MeshParts have `CanCollide`, `CanQuery` and `CanTouch` off, so raycasts and movement only ever hit the real surfaces.
 - If this client can't create EditableMeshes, each surface falls back to the image renderer, then to tiles.
 
@@ -138,7 +139,16 @@ To preview the geometry outside Studio, run this. It's a rough software render f
 INK_MESH_DUMP=1 tests/run.sh path/to/luau | python3 tests/preview_mesh.py mesh.png
 ```
 
+The freeze/thaw logic is tested in `tests/MeshInk.spec.luau` against a simulated AssetService with a hard mesh budget and async calls. The tests cover:
+- painting a whole floor with room for only 6 editable meshes (and with room for 1)
+- painting during a freeze
+- erasing everything
+- a randomized stress run
+
+They check that the budget is never exceeded, every chunk ends up showing its latest paint, idle chunks freeze, and nothing leaks.
+
 ### Not verified yet (needs Studio)
+- **Freezing on real clients:** the docs describe `CreateDataModelContentAsync` failing when a "server storage budget" is exhausted, and don't say what limits apply on clients. If it fails, the panel shows "freeze failures" and those chunks stay editable.
 - **Performance on real clients:** watch the panel's "Ink meshes" line (rebuild ms, queued chunks). One chunk rebuild is a few ms of Luau plus the engine's mesh upload.
 - **Mesh bounds:** I keep each mesh's bounds fixed (two tiny hidden triangles at opposite corners) so the MeshPart never rescales when the ink changes. The docs don't say how MeshParts react to bounds changes, so this is a precaution.
 - **The normal map needs tangents:** Roblox's docs say normal maps need mesh tangents. If the "Ink" material's ripples don't show, runtime meshes probably don't get them. Then we'd fake ripples in geometry or drop the texture.

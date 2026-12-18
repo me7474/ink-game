@@ -14,7 +14,8 @@
 -- Engine notes (from the EditableMesh docs): visual edits show immediately
 -- without re-creating the MeshPart; limits are 60,000 vertices and 20,000
 -- triangles per mesh; editable memory on clients has a device budget, and
--- creation fails (nil / error) when it runs out.
+-- creation fails (nil / error) when it runs out. To stay inside that budget
+-- on a fully painted map, idle chunks are frozen (see ChunkMesh below).
 
 local AssetService = game:GetService("AssetService")
 local ReplicatedStorage = game:GetService("ReplicatedStorage")
@@ -39,10 +40,24 @@ if MeshConfig.SamplesPerStud < 2 then
 end
 local MAX_TRIANGLES = 19900 -- engine limit is 20,000; leave room for the anchors
 
+-- A chunk's mesh for one team is either:
+--   hot    : has an EditableMesh (uses the device's editable memory budget),
+--            needed while paint is landing on it
+--   frozen : the EditableMesh was turned into read-only content
+--            (CreateDataModelContentAsync) and destroyed; shows the same
+--            geometry but costs no editable budget
+-- Chunks freeze after FreezeAfterSeconds without edits, and right away when
+-- the budget runs out. Painting a frozen chunk builds a fresh EditableMesh
+-- from the mask (the mask is the source of truth), so nothing is read back.
 export type ChunkMesh = {
-	mesh: EditableMesh,
-	part: MeshPart?, -- nil until CreateMeshPartAsync finishes
+	team: number,
+	mesh: EditableMesh?, -- nil while frozen
+	part: MeshPart?, -- nil until the first CreateMeshPartAsync finishes
 	triangles: number,
+	gen: number, -- bumped on every write; a freeze started before a write is dropped
+	lastEdit: number,
+	busy: boolean, -- an async link or freeze is in flight
+	dead: boolean,
 }
 
 export type State = {
@@ -56,7 +71,6 @@ export type State = {
 	meshes: { [number]: { [number]: ChunkMesh } }, -- chunkIndex -> team -> mesh
 	dirty: { [number]: boolean },
 	dirtyQueue: { number },
-	failed: boolean, -- mesh creation failed at least once (budget)
 }
 
 local MeshInk = {}
@@ -66,6 +80,11 @@ local folder: Folder? = nil
 local lastRebuildMs = 0
 local totalTriangles = 0
 local totalMeshes = 0
+local hotMeshes = 0
+local pressureUntil = 0 -- while now < this, freeze idle chunks aggressively
+local budgetWarned = false
+local freezeFailures = 0
+local lastFreezeScan = 0
 
 local function getFolder(): Folder
 	if folder and folder.Parent then
@@ -139,9 +158,24 @@ local function partCFrame(state: State, index: number): CFrame
 	return CFrame.fromMatrix(pos, uW, nW, vW)
 end
 
--- Writes geometry (in surface studs) into a chunk's EditableMesh.
+local EMPTY_GEOMETRY: InkMesher.Geometry = {
+	vertexCount = 0,
+	triangleCount = 0,
+	positions = {},
+	normals = {},
+	uvs = {},
+	triangles = {},
+	truncated = false,
+}
+
+local MESH_PART_OPTIONS = {
+	CollisionFidelity = Enum.CollisionFidelity.Box,
+	RenderFidelity = Enum.RenderFidelity.Precise,
+}
+
+-- Writes geometry (in surface studs) into a hot chunk's EditableMesh.
 local function writeMesh(state: State, index: number, chunk: ChunkMesh, geo: InkMesher.Geometry)
-	local mesh = chunk.mesh
+	local mesh = chunk.mesh :: EditableMesh
 	local u0, v0, u1, v1 = chunkBox(state, index)
 	local cu, cv = (u0 + u1) / 2, (v0 + v1) / 2
 	local halfH = MeshConfig.Thickness / 2
@@ -204,94 +238,188 @@ local function writeMesh(state: State, index: number, chunk: ChunkMesh, geo: Ink
 
 	totalTriangles += triCount - chunk.triangles
 	chunk.triangles = triCount
+	chunk.gen += 1
+	chunk.lastEdit = os.clock()
 end
 
-local function createChunkMesh(state: State, index: number, team: number): ChunkMesh?
+-- Creates an EditableMesh, or returns nil when the device budget is full (and
+-- starts freezing idle chunks to make room).
+local function newEditableMesh(): EditableMesh?
 	local ok, mesh = pcall(function()
 		return AssetService:CreateEditableMesh()
 	end)
-	if not ok or not mesh then
-		if not state.failed then
-			warn(`MeshInk: CreateEditableMesh failed on "{state.surface.id}" ({if ok then "memory budget" else mesh}). Ink there won't show.`)
-		end
-		state.failed = true
-		return nil
+	if ok and mesh then
+		hotMeshes += 1
+		return mesh
 	end
-
-	local chunk: ChunkMesh = { mesh = mesh, part = nil, triangles = 0 }
-	-- Start with only the anchors, so the MeshPart's bounds are final from the start.
-	writeMesh(state, index, chunk, {
-		vertexCount = 0,
-		triangleCount = 0,
-		positions = {},
-		normals = {},
-		uvs = {},
-		triangles = {},
-		truncated = false,
-	})
-	totalMeshes += 1
-
-	task.spawn(function()
-		local okPart, part = pcall(function()
-			return AssetService:CreateMeshPartAsync(Content.fromObject(mesh), {
-				CollisionFidelity = Enum.CollisionFidelity.Box,
-				RenderFidelity = Enum.RenderFidelity.Precise,
-			})
-		end)
-		if not okPart or not part then
-			warn(`MeshInk: CreateMeshPartAsync failed on "{state.surface.id}": {part}`)
-			return
-		end
-		if not states[state] then
-			part:Destroy() -- surface was detached while we waited
-			return
-		end
-		part.Name = `Ink_{state.surface.id}_{index}_{team}`
-		part.Anchored = true
-		part.CanCollide = false
-		part.CanQuery = false -- paint raycasts must hit the real surface
-		part.CanTouch = false
-		part.CastShadow = false
-		part.Massless = true
-		part.Color = Teams.getColor(team)
-		local okMaterial, material = pcall(function()
-			return (Enum.Material :: any)[MeshConfig.Material]
-		end)
-		part.Material = if okMaterial and material then material else Enum.Material.SmoothPlastic
-		if MeshConfig.MaterialVariant ~= "" then
-			part.MaterialVariant = MeshConfig.MaterialVariant
-		end
-		part.Reflectance = MeshConfig.Reflectance
-		part.CFrame = partCFrame(state, index)
-		part.Parent = getFolder()
-		chunk.part = part
-	end)
-
-	return chunk
+	pressureUntil = os.clock() + 1
+	if not budgetWarned then
+		budgetWarned = true
+		warn(`MeshInk: editable mesh budget full ({if ok then "nil" else mesh}); freezing idle ink to make room`)
+	end
+	return nil
 end
 
-local function rebuildChunk(state: State, index: number)
+local function setupPart(state: State, index: number, team: number, part: MeshPart)
+	part.Name = `Ink_{state.surface.id}_{index}_{team}`
+	part.Anchored = true
+	part.CanCollide = false
+	part.CanQuery = false -- paint raycasts must hit the real surface
+	part.CanTouch = false
+	part.CastShadow = false
+	part.Massless = true
+	part.Color = Teams.getColor(team)
+	local okMaterial, material = pcall(function()
+		return (Enum.Material :: any)[MeshConfig.Material]
+	end)
+	part.Material = if okMaterial and material then material else Enum.Material.SmoothPlastic
+	if MeshConfig.MaterialVariant ~= "" then
+		part.MaterialVariant = MeshConfig.MaterialVariant
+	end
+	part.Reflectance = MeshConfig.Reflectance
+	part.CFrame = partCFrame(state, index)
+	part.Parent = getFolder()
+end
+
+-- Links a chunk's (new) EditableMesh to its MeshPart: creates the part the
+-- first time, otherwise swaps the mesh in with ApplyMesh. Async.
+local function linkMesh(state: State, index: number, chunk: ChunkMesh, mesh: EditableMesh)
+	chunk.busy = true
+	task.spawn(function()
+		local ok, temp = pcall(function()
+			return AssetService:CreateMeshPartAsync(Content.fromObject(mesh), MESH_PART_OPTIONS)
+		end)
+		chunk.busy = false
+		if not ok or not temp then
+			if not chunk.dead then
+				warn(`MeshInk: CreateMeshPartAsync failed on "{state.surface.id}": {temp}`)
+			end
+			return
+		end
+		if chunk.dead or not states[state] or chunk.mesh ~= mesh then
+			temp:Destroy() -- superseded while we waited
+			return
+		end
+		if chunk.part then
+			chunk.part:ApplyMesh(temp)
+			temp:Destroy()
+		else
+			setupPart(state, index, chunk.team, temp)
+			chunk.part = temp
+		end
+	end)
+end
+
+-- Turns a hot chunk's mesh into read-only content and frees the EditableMesh.
+local function freezeChunk(chunk: ChunkMesh)
+	local mesh = chunk.mesh :: EditableMesh
+	local gen = chunk.gen
+	chunk.busy = true
+	task.spawn(function()
+		local ok, result, content = pcall(function()
+			return AssetService:CreateDataModelContentAsync(Content.fromObject(mesh))
+		end)
+		if not ok or result ~= Enum.CreateContentResult.Success then
+			chunk.busy = false
+			chunk.lastEdit = os.clock() -- wait before trying this chunk again
+			freezeFailures += 1
+			if freezeFailures == 1 then
+				warn(`MeshInk: couldn't freeze ink ({if ok then tostring(result) else result}); it stays editable`)
+			end
+			return
+		end
+		local okPart, temp = pcall(function()
+			return AssetService:CreateMeshPartAsync(content, MESH_PART_OPTIONS)
+		end)
+		chunk.busy = false
+		if not okPart or not temp then
+			return
+		end
+		if chunk.dead or chunk.mesh ~= mesh or chunk.gen ~= gen or not chunk.part then
+			temp:Destroy() -- painted again while we waited: stay hot
+			return
+		end
+		chunk.part:ApplyMesh(temp)
+		temp:Destroy()
+		mesh:Destroy()
+		chunk.mesh = nil
+		hotMeshes -= 1
+	end)
+end
+
+local function destroyChunk(chunk: ChunkMesh)
+	chunk.dead = true
+	totalTriangles -= chunk.triangles
+	totalMeshes -= 1
+	if chunk.part then
+		chunk.part:Destroy()
+		chunk.part = nil
+	end
+	if chunk.mesh then
+		chunk.mesh:Destroy()
+		chunk.mesh = nil
+		hotMeshes -= 1
+	end
+end
+
+-- Rebuilds every team's mesh in a chunk. Returns false if it couldn't get an
+-- EditableMesh (budget full); the caller retries later.
+local function rebuildChunk(state: State, index: number): boolean
 	local i0, j0, i1, j1 = chunkCells(state, index)
 	local opts = mesherOptions(state)
-	local byTeam = state.meshes[index]
 	for _, team in Teams.List do
 		local geo = InkMesher.buildChunk(state.mask, state.w, state.h, i0, j0, i1, j1, team, opts)
-		local chunk = byTeam and byTeam[team]
-		if geo.triangleCount > 0 and not chunk then
-			chunk = createChunkMesh(state, index, team)
-			if chunk then
-				byTeam = byTeam or {}
-				state.meshes[index] = byTeam
-				byTeam[team] = chunk
+		local byTeam: { [number]: ChunkMesh }? = state.meshes[index]
+		local chunk: ChunkMesh? = if byTeam then byTeam[team] else nil
+
+		if geo.triangleCount == 0 then
+			if chunk and byTeam then
+				-- No ink left: free everything.
+				destroyChunk(chunk)
+				byTeam[team] = nil
 			end
+		else
+			if not chunk then
+				local mesh = newEditableMesh()
+				if not mesh then
+					return false
+				end
+				local newChunk: ChunkMesh = {
+					team = team,
+					mesh = mesh,
+					part = nil,
+					triangles = 0,
+					gen = 0,
+					lastEdit = os.clock(),
+					busy = false,
+					dead = false,
+				}
+				totalMeshes += 1
+				-- Anchors first, so the part's bounds are final when it's created.
+				writeMesh(state, index, newChunk, EMPTY_GEOMETRY)
+				linkMesh(state, index, newChunk, mesh)
+				local teams = byTeam or {}
+				state.meshes[index] = teams
+				teams[team] = newChunk
+				chunk = newChunk
+			elseif not chunk.mesh then
+				-- Frozen: thaw with a fresh EditableMesh built from the mask.
+				local mesh = newEditableMesh()
+				if not mesh then
+					return false
+				end
+				chunk.mesh = mesh
+				writeMesh(state, index, chunk, EMPTY_GEOMETRY)
+				linkMesh(state, index, chunk, mesh)
+			end
+			writeMesh(state, index, chunk :: ChunkMesh, geo)
 		end
-		if chunk and (geo.triangleCount > 0 or chunk.triangles > 0) then
-			writeMesh(state, index, chunk, geo)
-		end
+
 		if geo.truncated then
 			warn(`MeshInk: chunk {index} of "{state.surface.id}" hit the triangle limit; lower SamplesPerStud or ChunkStuds`)
 		end
 	end
+	return true
 end
 
 local function queueChunk(state: State, index: number)
@@ -350,7 +478,6 @@ function MeshInk.create(surface: Surface): State?
 		meshes = {},
 		dirty = {},
 		dirtyQueue = {},
-		failed = false,
 	}
 	states[state] = true
 	return state
@@ -360,12 +487,7 @@ function MeshInk.destroy(state: State)
 	states[state] = nil
 	for _, byTeam in state.meshes do
 		for _, chunk in byTeam do
-			totalTriangles -= chunk.triangles
-			totalMeshes -= 1
-			if chunk.part then
-				chunk.part:Destroy()
-			end
-			chunk.mesh:Destroy()
+			destroyChunk(chunk)
 		end
 	end
 	table.clear(state.meshes)
@@ -406,23 +528,65 @@ function MeshInk.loadFromGrid(state: State)
 	queueRect(state, 0, 0, w - 1, h - 1)
 end
 
--- Rebuilds queued chunks across all surfaces until the frame budget is used.
+-- Freezes hot chunks that haven't been painted for a while. Scans a few times
+-- a second. Under budget pressure it freezes anything idle for 0.1 s, even
+-- chunks waiting in the rebuild queue: otherwise the queue can deadlock, with
+-- every editable mesh held by queued chunks while the chunk at the front waits
+-- for one. A frozen chunk keeps showing its last geometry and thaws when its
+-- rebuild comes up.
+local function freezeIdleChunks()
+	local now = os.clock()
+	local pressure = now < pressureUntil
+	if not pressure and now - lastFreezeScan < 0.25 then
+		return
+	end
+	lastFreezeScan = now
+	local idleFor = if pressure then 0.1 else MeshConfig.FreezeAfterSeconds
+	local limit = if pressure then 64 else 8 -- freezes started per scan
+	local started = 0
+	for state in states do
+		for index, byTeam in state.meshes do
+			if pressure or not state.dirty[index] then
+				for _, chunk in byTeam do
+					if chunk.mesh and chunk.part and not chunk.busy and now - chunk.lastEdit >= idleFor then
+						freezeChunk(chunk)
+						started += 1
+						if started >= limit then
+							return
+						end
+					end
+				end
+			end
+		end
+	end
+end
+
+-- Rebuilds queued chunks across all surfaces until the frame budget is used,
+-- then freezes idle ones.
 function MeshInk.process()
 	local budget = MeshConfig.RebuildMsPerFrame / 1000
 	local t0 = os.clock()
 	local didWork = false
 	for state in states do
 		local queue = state.dirtyQueue
-		while #queue > 0 and os.clock() - t0 < budget do
+		local attempts = #queue -- each queued chunk at most once per frame
+		while attempts > 0 and #queue > 0 and os.clock() - t0 < budget do
+			attempts -= 1
 			local index = table.remove(queue, 1)
 			state.dirty[index] = nil
-			rebuildChunk(state, index)
 			didWork = true
+			if not rebuildChunk(state, index) then
+				-- Out of editable budget: back of the queue, so chunks that already
+				-- have meshes can still update while freezing makes room.
+				state.dirty[index] = true
+				table.insert(queue, index)
+			end
 		end
 	end
 	if didWork then
 		lastRebuildMs = (os.clock() - t0) * 1000
 	end
+	freezeIdleChunks()
 end
 
 function MeshInk.getStats()
@@ -432,9 +596,12 @@ function MeshInk.getStats()
 	end
 	return {
 		meshes = totalMeshes,
+		hot = hotMeshes,
+		frozen = totalMeshes - hotMeshes,
 		triangles = totalTriangles,
 		queuedChunks = queued,
 		lastRebuildMs = lastRebuildMs,
+		freezeFailures = freezeFailures,
 	}
 end
 

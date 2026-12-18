@@ -35,13 +35,18 @@ return {
 	Renderer = "Mesh",
 
 	Mesh = {
-		-- Outline detail, the main cost knob. Triangles for the same paint:
-		-- 4 -> ~9x, 2 -> ~3.4x, 1 -> 1x. 1 = 1-stud samples: smooth blobby ink,
-		-- small details soften and droplets are turned off (they'd be 2-stud blobs).
-		SamplesPerStud = 1,
-		-- Chunk size. Bigger = fewer meshes (each EditableMesh has a fixed memory
-		-- cost on top of its geometry) but slower rebuilds per chunk.
-		ChunkStuds = 32,
+		-- Outline detail. Triangles for the same paint: 4 -> ~2.7x, 2 -> 1x,
+		-- 1 -> ~0.3x (blobby, loses the paint look). Only recently painted chunks
+		-- hold editable memory (see FreezeAfterSeconds), so this mostly sets how
+		-- much each actively painted chunk costs, not the whole map.
+		SamplesPerStud = 2,
+		-- Chunk size. Smaller = less editable memory per hot chunk and faster
+		-- rebuilds, but more MeshParts.
+		ChunkStuds = 16,
+		-- Chunks that haven't been painted for this long are frozen: their
+		-- EditableMesh becomes read-only content and stops counting against the
+		-- device's editable memory budget. Painting them again thaws them.
+		FreezeAfterSeconds = 1,
 		EdgeSoftness = 1, -- samples of blur: how rounded edges and blobs are
 		Thickness = 0.2, -- studs: height of the ink bead
 		Lift = 0.02, -- studs above the surface (avoids z-fighting)

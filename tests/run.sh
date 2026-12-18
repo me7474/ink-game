@@ -25,6 +25,16 @@ cp "$ROOT/src/client/Paint/InkMesher.lua" "$BUILD/InkMesher.luau"
 { [ "${INK_MESH_DUMP:-}" = 1 ] && echo "INK_MESH_DUMP = true"; cat "$ROOT/tests/InkMesher.spec.luau"; } > "$BUILD/mesher.luau"
 { [ "${INK_PREVIEW:-}" = 1 ] && echo "INK_PREVIEW = true"; cat "$ROOT/tests/InkShader.spec.luau"; } > "$BUILD/ink.luau"
 
+# MeshInk: Roblox services are faked by MeshMocks (see meshink_preamble.luau).
+cp "$ROOT/tests/MeshMocks.luau" "$BUILD/MeshMocks.luau"
+{ cat "$ROOT/tests/mocks.luau" "$ROOT/tests/meshink_preamble.luau" "$ROOT/src/client/Paint/MeshInk.lua"; } \
+	| sed -e 's/require(Shared:WaitForChild("PaintGrid"))/require(".\/PaintGrid")/' \
+	      -e 's/require(Shared.Config:WaitForChild("\([A-Za-z]*\)"))/require(".\/Config\/\1")/' \
+	      -e 's/require(script.Parent:WaitForChild("\([A-Za-z]*\)"))/require(".\/\1")/' \
+	> "$BUILD/MeshInk.luau"
+{ cat "$ROOT/tests/mocks.luau"; echo 'local PaintGrid = require("./PaintGrid")'; cat "$ROOT/tests/MeshInk.spec.luau"; } > "$BUILD/meshink.luau"
+
 "$LUAU" "$BUILD/spec.luau"
 "$LUAU" "$BUILD/ink.luau"
 "$LUAU" "$BUILD/mesher.luau"
+"$LUAU" "$BUILD/meshink.luau"
