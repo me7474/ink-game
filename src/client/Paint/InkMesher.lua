@@ -45,6 +45,13 @@ export type Geometry = {
 	truncated: boolean,
 }
 
+-- The blur makes blobs shrink (most for small ones), so stamp splats into the
+-- mask slightly bigger. Measured at EdgeSoftness 1: +0.25 samples keeps splats
+-- of 2+ samples within ~5% of their true area; smaller ones need up to +0.5.
+function InkMesher.stampPadding(radiusSamples: number, edgeSoftness: number): number
+	return (0.25 + 0.25 * math.clamp(2 - radiusSamples, 0, 1)) * edgeSoftness
+end
+
 local FLAT = 0.9999
 local FLAT_GRADIENT = 1e-6
 

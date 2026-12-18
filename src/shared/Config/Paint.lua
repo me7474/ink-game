@@ -35,11 +35,13 @@ return {
 	Renderer = "Mesh",
 
 	Mesh = {
-		-- Outline detail, the main cost knob. 2 = 0.5-stud samples (low poly,
-		-- ~2.7x fewer triangles than 4). 3 is a middle ground; 4 is smoothest.
-		-- Keep EdgeSoftness / SamplesPerStud ~0.5 studs so the rim width stays.
-		SamplesPerStud = 2,
-		ChunkStuds = 16, -- chunk size; smaller = faster rebuilds, more MeshParts
+		-- Outline detail, the main cost knob. Triangles for the same paint:
+		-- 4 -> ~9x, 2 -> ~3.4x, 1 -> 1x. 1 = 1-stud samples: smooth blobby ink,
+		-- small details soften and droplets are turned off (they'd be 2-stud blobs).
+		SamplesPerStud = 1,
+		-- Chunk size. Bigger = fewer meshes (each EditableMesh has a fixed memory
+		-- cost on top of its geometry) but slower rebuilds per chunk.
+		ChunkStuds = 32,
 		EdgeSoftness = 1, -- samples of blur: how rounded edges and blobs are
 		Thickness = 0.2, -- studs: height of the ink bead
 		Lift = 0.02, -- studs above the surface (avoids z-fighting)

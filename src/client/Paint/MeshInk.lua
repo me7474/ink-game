@@ -30,6 +30,13 @@ local InkMesher = require(script.Parent:WaitForChild("InkMesher"))
 type Surface = PaintGrid.Surface
 
 local MeshConfig = PaintConfig.Mesh
+
+-- Splat shape for the mask. Droplets are at least 2 samples wide, which at low
+-- sample densities is a chunky blob, so they're off below 2 samples per stud.
+local stampLook = table.clone(PaintConfig.Look)
+if MeshConfig.SamplesPerStud < 2 then
+	stampLook.Droplets = false
+end
 local MAX_TRIANGLES = 19900 -- engine limit is 20,000; leave room for the anchors
 
 export type ChunkMesh = {
@@ -367,7 +374,11 @@ end
 -- (u, v) in 0..1, radius in studs.
 function MeshInk.splat(state: State, u: number, v: number, radiusStuds: number, team: number)
 	local sps = 0.5 * (state.w / state.surface.sizeU + state.h / state.surface.sizeV)
-	local x0, y0, x1, y1 = InkShader.stamp(state.mask, state.w, state.h, u * state.w, v * state.h, radiusStuds * sps, team, PaintConfig.Look)
+	local r = radiusStuds * sps
+	if team ~= 0 then
+		r += InkMesher.stampPadding(r, MeshConfig.EdgeSoftness)
+	end
+	local x0, y0, x1, y1 = InkShader.stamp(state.mask, state.w, state.h, u * state.w, v * state.h, r, team, stampLook)
 	if x0 then
 		queueRect(state, x0, y0, x1, y1)
 	end

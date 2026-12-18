@@ -147,6 +147,31 @@ test("noisy mask stays under the triangle limit per 16-stud chunk", function()
 	assert(geo.vertexCount < 60000)
 end)
 
+test("low poly (1 sample/stud): small splats still show and a 32-stud chunk stays small", function()
+	local w, h = 33, 33 -- 32 x 32 studs at 1 sample per stud
+	local o = { sizeU = w, sizeV = h, edgeSoftness = 1, thickness = 0.2, studsPerTile = 4, maxTriangles = 19900 }
+	for _, r in { 1, 1.5, 3 } do -- smallest brush, smallest storm splat, default brush
+		local mask = buffer.create(w * h)
+		-- Stamped with the same padding MeshInk uses.
+		InkShader.stamp(mask, w, h, 16.3, 15.7, r + InkMesher.stampPadding(r, 1), 1, plain)
+		local geo = InkMesher.buildChunk(mask, w, h, 0, 0, w - 1, h - 1, 1, o)
+		assert(geo.triangleCount > 0, `radius {r} splat vanished`)
+		local expected = math.pi * r * r
+		-- A 1-stud splat is only ~2 samples wide, so its size depends on where it
+		-- lands relative to the samples; only require it to be roughly right.
+		local tolerance = if r < 1.5 then 0.5 else 0.15
+		assert(math.abs(area(geo) - expected) / expected < tolerance, `radius {r}: area {area(geo)} vs {expected}`)
+	end
+	local mask = buffer.create(w * h)
+	local seed = 5
+	for i = 0, w * h - 1 do
+		seed = (seed * 1103515245 + 12345) % 2147483648
+		buffer.writeu8(mask, i, if seed % 2 == 0 then 1 else 0)
+	end
+	local geo = InkMesher.buildChunk(mask, w, h, 0, 0, w - 1, h - 1, 1, o)
+	assert(geo.triangleCount < 5000, `{geo.triangleCount} triangles for worst-case noise`)
+end)
+
 if INK_MESH_DUMP then
 	local mask = buffer.create(W * H)
 	local look = { Wobble = 0.22, Droplets = true }
