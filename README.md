@@ -101,7 +101,7 @@ This uses the standalone [Luau CLI](https://github.com/luau-lang/luau/releases) 
 - edges that are smooth at any distance, with no pixels
 
 How it works:
-- Splats are stamped into a per-surface mask (4 samples per stud).
+- Splats are stamped into a per-surface mask (2 samples per stud by default; this is the main memory and speed knob, see `SamplesPerStud`).
 - `InkMesher` blurs each team's mask and traces the outline with marching squares, so edges are smooth curves.
 - Inside the outline it builds a rounded bead, `Thickness` studs tall. Normals come from the bead's slope, so chunks join without seams. Flat areas are merged into long quads.
 - Each surface is split into 16×16-stud chunks, with one `EditableMesh` + `MeshPart` per chunk per team. Chunks touched by paint are rebuilt within `RebuildMsPerFrame`.

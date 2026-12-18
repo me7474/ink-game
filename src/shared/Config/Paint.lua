@@ -35,9 +35,12 @@ return {
 	Renderer = "Mesh",
 
 	Mesh = {
-		SamplesPerStud = 4, -- outline detail; 4 = 0.25-stud samples, smoothed between
+		-- Outline detail, the main cost knob. 2 = 0.5-stud samples (low poly,
+		-- ~2.7x fewer triangles than 4). 3 is a middle ground; 4 is smoothest.
+		-- Keep EdgeSoftness / SamplesPerStud ~0.5 studs so the rim width stays.
+		SamplesPerStud = 2,
 		ChunkStuds = 16, -- chunk size; smaller = faster rebuilds, more MeshParts
-		EdgeSoftness = 2, -- samples of blur: how rounded edges and blobs are
+		EdgeSoftness = 1, -- samples of blur: how rounded edges and blobs are
 		Thickness = 0.2, -- studs: height of the ink bead
 		Lift = 0.02, -- studs above the surface (avoids z-fighting)
 		Material = "SmoothPlastic", -- any Enum.Material name
