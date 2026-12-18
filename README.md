@@ -52,6 +52,7 @@ Press **Play** (F5). A stats panel appears in the top-left.
 | `G` | Toggle the ownership-grid overlay |
 | `P` | Splat storm: 200 random splats, with the time printed to Output |
 | `R` | Reset all paint |
+| `O` | Turn the floor image a quarter turn (calibration, clears floor paint) |
 
 Check these:
 1. **Splats land under the cursor** on both the floor and the wall. If they appear mirrored or rotated on the floor, see "Known unknowns" below.
@@ -71,14 +72,21 @@ This uses the standalone [Luau CLI](https://github.com/luau-lang/luau/releases) 
 
 ## Known unknowns
 
-- **Top-face orientation.** Roblox doesn't document which way a SurfaceGui's "up" points on a part's Top face. `FACE_AXES.Top` in `PaintGrid.lua` assumes it points toward the part's Back (+Z). If floor splats land mirrored or rotated from your cursor, change that row:
-  - Splat appears at the diagonally opposite spot: use `u = (1,0,0), v = (0,0,1)`.
-  - Mirrored left/right only: flip the sign of `u`.
-  - Mirrored front/back only: flip the sign of `v`.
-  
-  Ownership and coverage are unaffected either way; only the picture is.
-- Roblox uploads only **one displayed EditableImage per frame**. Painting many surfaces in one frame shows up over several frames. Fewer, larger floor parts (up to 256 studs at 4 px/stud) help.
+- **Top-face orientation.** Roblox doesn't document which way a SurfaceGui's "up" points on a part's Top face. `TopFaceRotation` in `Config/Paint.lua` (quarter turns, 0 to 3) sets it. The default is 2. If floor splats don't land under the cursor, press `O` in play until they do, then put the number the overlay shows into the config. Ownership and coverage are unaffected either way; only the picture is.
+- Roblox uploads only **one displayed EditableImage per frame**. Painting many surfaces in one frame shows up over several frames. Fewer, larger floor parts (up to 128 studs at 8 px/stud) help.
+
+## Image quality and memory
+
+`PixelsPerStud` in `Config/Paint.lua` sets how sharp the paint looks. It is 8; the spec suggested 4, which looked blurry and stair-stepped up close. Each doubling uses 4× the memory:
+
+| px/stud | Max part side | Memory for a 96×96 floor | Memory for the 150×250 reference arena floor |
+|---|---|---|---|
+| 4 | 256 studs | 0.6 MB | 2.4 MB |
+| 8 | 128 studs | 2.4 MB | 9.6 MB |
+
+`MaxTotalPixels` (4.2M px, about 16 MB) caps the total; surfaces past it fall back to tiles. Phones may need 4 px/stud; that's for the Milestone 9 mobile pass.
 
 ## Changes from the spec layout
 - Added `Shared/Config/Paint.lua` to hold paint settings: pixel and cell density, the pixel budget, tag names.
+- Default `PixelsPerStud` is 8 instead of the suggested 4 (see above).
 - `PaintRenderer` is a ModuleScript rather than a LocalScript, so other client scripts can call it. The prototype LocalScript drives it for now; Milestone 2's networking will too.

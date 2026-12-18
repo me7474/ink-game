@@ -46,13 +46,14 @@ export type Surface = {
 -- down). Side faces follow the rule "canvas up = part +Y, canvas right = your
 -- right when looking at the face from outside".
 --
--- NOT VERIFIED IN STUDIO: the Top/Bottom rows. Roblox doesn't document which
--- way "up" points for a SurfaceGui on the top face. These assume the canvas top
--- edge points toward the part's Back (+Z). If splats show up mirrored or
--- rotated from where you clicked on a floor, fix the Top row here; ownership
--- math is unaffected, only the picture is.
+-- Top/Bottom: Roblox doesn't document which way "up" points for a SurfaceGui
+-- on those faces. The base rows below are then turned by
+-- PaintConfig.TopFaceRotation / BottomFaceRotation (quarter turns), which is
+-- what you tune if floor splats land rotated or mirrored from the cursor.
+-- (The prototype's O key cycles it live.) Ownership math is unaffected either
+-- way; only the picture moves.
 --------------------------------------------------------------------------------
-local FACE_AXES = {
+local BASE_FACE_AXES = {
 	Front = { normal = Vector3.new(0, 0, -1), u = Vector3.new(-1, 0, 0), v = Vector3.new(0, -1, 0) },
 	Back = { normal = Vector3.new(0, 0, 1), u = Vector3.new(1, 0, 0), v = Vector3.new(0, -1, 0) },
 	Right = { normal = Vector3.new(1, 0, 0), u = Vector3.new(0, 0, -1), v = Vector3.new(0, -1, 0) },
@@ -60,6 +61,37 @@ local FACE_AXES = {
 	Top = { normal = Vector3.new(0, 1, 0), u = Vector3.new(-1, 0, 0), v = Vector3.new(0, 0, -1) },
 	Bottom = { normal = Vector3.new(0, -1, 0), u = Vector3.new(-1, 0, 0), v = Vector3.new(0, 0, 1) },
 }
+
+local FACE_AXES = {}
+local faceRotations = {}
+
+-- Turns a face's canvas by quarter turns. One step maps (u, v) -> (v, -u),
+-- which keeps the image un-mirrored (u x v stays the same).
+local function rotateAxes(axes, steps: number)
+	local u, v = axes.u, axes.v
+	for _ = 1, steps % 4 do
+		u, v = v, -u
+	end
+	return { normal = axes.normal, u = u, v = v }
+end
+
+-- Sets a face's canvas rotation (0-3 quarter turns). Only affects surfaces
+-- created afterwards; re-register existing ones to apply it.
+function PaintGrid.setFaceRotation(faceName: string, steps: number)
+	assert(BASE_FACE_AXES[faceName], `PaintGrid: unknown face {faceName}`)
+	faceRotations[faceName] = steps % 4
+	FACE_AXES[faceName] = rotateAxes(BASE_FACE_AXES[faceName], steps)
+end
+
+function PaintGrid.getFaceRotation(faceName: string): number
+	return faceRotations[faceName] or 0
+end
+
+for faceName in BASE_FACE_AXES do
+	PaintGrid.setFaceRotation(faceName, 0)
+end
+PaintGrid.setFaceRotation("Top", PaintConfig.TopFaceRotation or 0)
+PaintGrid.setFaceRotation("Bottom", PaintConfig.BottomFaceRotation or 0)
 PaintGrid.FACE_AXES = FACE_AXES
 
 local function absDot(axis: Vector3, size: Vector3): number

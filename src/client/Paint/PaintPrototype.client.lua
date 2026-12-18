@@ -12,6 +12,7 @@
 --   G                         : toggle ownership-grid overlay
 --   P                         : splat storm (200 random splats, perf test)
 --   R                         : reset all paint
+--   O                         : cycle floor (Top face) image rotation, for calibration
 
 local CollectionService = game:GetService("CollectionService")
 local Players = game:GetService("Players")
@@ -123,6 +124,26 @@ local function resetAll()
 	end
 end
 
+-- Calibration: turn the Top-face canvas a quarter turn and rebuild every floor
+-- surface (clears their paint). Press until splats land under the cursor, then
+-- copy the printed value into Config/Paint.TopFaceRotation.
+local function cycleTopRotation()
+	local steps = (PaintGrid.getFaceRotation("Top") + 1) % 4
+	PaintGrid.setFaceRotation("Top", steps)
+
+	local parts = {}
+	for _, surface in PaintGrid.getSurfaces() do
+		if surface.face == "Top" then
+			table.insert(parts, surface.part)
+		end
+	end
+	for _, part in parts do
+		onPaintableRemoved(part)
+		onPaintableAdded(part)
+	end
+	print(`[PaintPrototype] TopFaceRotation = {steps}  (set this in Config/Paint if splats now land under the cursor)`)
+end
+
 local function verifyCounts()
 	-- Debug check: the running counters must match a full recount.
 	for _, surface in PaintGrid.getSurfaces() do
@@ -171,6 +192,8 @@ UserInputService.InputBegan:Connect(function(input, gameProcessed)
 			verifyCounts()
 		elseif key == Enum.KeyCode.R then
 			resetAll()
+		elseif key == Enum.KeyCode.O then
+			cycleTopRotation()
 		end
 	end
 end)
@@ -218,7 +241,7 @@ local label = Instance.new("TextLabel")
 label.Name = "Stats"
 label.AnchorPoint = Vector2.new(0, 0)
 label.Position = UDim2.fromOffset(12, 12)
-label.Size = UDim2.fromOffset(460, 150)
+label.Size = UDim2.fromOffset(470, 168)
 label.BackgroundColor3 = Color3.new(0, 0, 0)
 label.BackgroundTransparency = 0.35
 label.BorderSizePixel = 0
@@ -273,6 +296,7 @@ local function updateOverlay()
 		`Surfaces: {stats.imageSurfaces} image, {stats.fallbackSurfaces} fallback`,
 		`Pixels: {formatPixels(stats.imagePixels)} / {formatPixels(stats.maxPixels)}`
 			.. (if stats.debugPixels > 0 then ` (+{formatPixels(stats.debugPixels)} grid)` else ""),
+		`Floor rotation: {PaintGrid.getFaceRotation("Top")} (O to cycle)   Density: {PaintConfig.PixelsPerStud} px/stud`,
 		`Last paint: {string.format("%.2f", lastPaintMs)} ms, {lastChanged} cells changed`,
 		"[LMB] paint [Q] team [ [ / ] ] brush [G] grid [P] storm [R] reset",
 	}

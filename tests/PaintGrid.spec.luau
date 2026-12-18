@@ -39,7 +39,7 @@ local wall = PaintGrid.register(wallPart)
 
 test("surface dimensions", function()
 	eq(floor.cellsX, 96); eq(floor.cellsY, 96)
-	eq(floor.imageW, 384); eq(floor.imageH, 384)
+	eq(floor.imageW, 768); eq(floor.imageH, 768)
 	eq(wall.cellsX, 40); eq(wall.cellsY, 16)
 	eq(wall.scoring, false); eq(floor.scoring, true)
 	eq(floor.counts[0], 96 * 96)
@@ -77,7 +77,7 @@ end)
 
 test("cellToPixel gives the cell center", function()
 	local px, py = PaintGrid.cellToPixel(floor, 0, 0)
-	near(px, 2); near(py, 2) -- 4 px/stud, 1 cell/stud
+	near(px, 4); near(py, 4) -- 8 px/stud, 1 cell/stud
 end)
 
 test("paintCircle changes the right number of cells and keeps counts", function()
@@ -191,6 +191,43 @@ test("unregister removes the surface", function()
 	PaintGrid.unregister(temp)
 	eq(#PaintGrid.getSurfaces(), 2)
 	eq(PaintGrid.getSurface("Temp"), nil)
+end)
+
+test("face rotations never mirror the image and keep the round trip", function()
+	local function cross(a, b)
+		return Vector3.new(a.Y * b.Z - a.Z * b.Y, a.Z * b.X - a.X * b.Z, a.X * b.Y - a.Y * b.X)
+	end
+	local original = PaintGrid.getFaceRotation("Top")
+	local seen = {}
+	for steps = 0, 3 do
+		PaintGrid.setFaceRotation("Top", steps)
+		local axes = PaintGrid.FACE_AXES.Top
+		local c = cross(axes.u, axes.v)
+		near(c:Dot(axes.normal), -1, `u x v must equal -normal at rotation {steps}`)
+		seen[`{axes.u.X},{axes.u.Z}`] = true
+		local part = makePart("R", Vector3.new(30, 1, 50), CFrame.new(5, 0, 5), {}, {})
+		local s = PaintGrid.newSurface(part, "R", "Top", false)
+		local p = PaintGrid.uvToWorld(s, 0.2, 0.9)
+		local u, v = PaintGrid.worldToUV(s, p)
+		near(u, 0.2); near(v, 0.9)
+		eq(s.cellsX * s.cellsY, 30 * 50)
+	end
+	local distinct = 0
+	for _ in seen do distinct += 1 end
+	eq(distinct, 4, "four distinct orientations")
+	PaintGrid.setFaceRotation("Top", 4) -- wraps to 0
+	eq(PaintGrid.getFaceRotation("Top"), 0)
+	PaintGrid.setFaceRotation("Top", original)
+end)
+
+test("rotation 2 is the 180-degree turn of rotation 0", function()
+	local original = PaintGrid.getFaceRotation("Top")
+	PaintGrid.setFaceRotation("Top", 0)
+	local a = PaintGrid.FACE_AXES.Top
+	PaintGrid.setFaceRotation("Top", 2)
+	local b = PaintGrid.FACE_AXES.Top
+	near(a.u:Dot(b.u), -1); near(a.v:Dot(b.v), -1)
+	PaintGrid.setFaceRotation("Top", original)
 end)
 
 print(`{passed} passed, {failed} failed`)
