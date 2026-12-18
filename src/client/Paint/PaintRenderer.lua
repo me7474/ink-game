@@ -1,7 +1,11 @@
 -- StarterPlayer/StarterPlayerScripts/Paint/PaintRenderer (ModuleScript)
 --
--- Client-only visuals for paint. One EditableImage per paintable surface,
--- shown through a SurfaceGui + ImageLabel on the surface's PaintFace.
+-- Client-only visuals for paint. Three modes per surface, best first:
+--   mesh     : real 3D ink geometry (MeshInk), lit by the engine. Used when
+--              Config/Paint.Renderer = "Mesh" and EditableMesh works here.
+--   image    : one EditableImage per surface with baked shading (InkShader),
+--              shown through a SurfaceGui + ImageLabel on the PaintFace.
+--   fallback : colored tiles, one per ownership cell.
 -- Each image surface also keeps a per-pixel team mask; splats are stamped into
 -- the mask and InkShader turns the changed area into glossy ink a few frames
 -- at most later (re-shading is spread over frames, see ShadePixelsPerFrame).
@@ -28,13 +32,16 @@ local PaintGrid = require(Shared:WaitForChild("PaintGrid"))
 local PaintConfig = require(Shared.Config:WaitForChild("Paint"))
 local Teams = require(Shared.Config:WaitForChild("Teams"))
 local InkShader = require(script.Parent:WaitForChild("InkShader"))
+local MeshInk = require(script.Parent:WaitForChild("MeshInk"))
 
 type Surface = PaintGrid.Surface
 
 type View = {
 	surface: Surface,
 	gui: SurfaceGui,
-	mode: "image" | "fallback",
+	mode: "mesh" | "image" | "fallback",
+	-- mesh mode
+	meshState: MeshInk.State?,
 	-- image mode
 	image: EditableImage?,
 	pixelsPerStud: number,
@@ -235,7 +242,7 @@ end
 --------------------------------------------------------------------------------
 
 local function createDebugOverlay(view: View)
-	if view.mode ~= "image" or view.debugImage then
+	if view.mode == "fallback" or view.debugImage then
 		return
 	end
 	local surface = view.surface
@@ -311,6 +318,7 @@ end
 
 RunService.Heartbeat:Connect(function()
 	processShading()
+	MeshInk.process()
 
 	-- Debug overlays update at most once per frame, however many splats land.
 	if gridDebugVisible then
@@ -337,6 +345,7 @@ function PaintRenderer.attach(surface: Surface)
 		surface = surface,
 		gui = gui,
 		mode = "fallback",
+		meshState = nil,
 		image = nil,
 		pixelsPerStud = PaintGrid.studsToPixels(surface, 1),
 		mask = nil,
@@ -348,9 +357,17 @@ function PaintRenderer.attach(surface: Surface)
 		debugDirty = false,
 	}
 
+	local meshState: MeshInk.State? = nil
+	if PaintConfig.Renderer == "Mesh" and not PaintConfig.ForceFallbackRenderer then
+		meshState = MeshInk.create(surface)
+	end
+
 	local pixelCount = surface.imageW * surface.imageH
 	local image: EditableImage? = nil
-	if not PaintConfig.ForceFallbackRenderer then
+	if meshState then
+		view.mode = "mesh"
+		view.meshState = meshState
+	elseif not PaintConfig.ForceFallbackRenderer then
 		if imagePixels + pixelCount > PaintConfig.MaxTotalPixels then
 			warn(
 				`PaintRenderer: pixel budget reached ({imagePixels + pixelCount} > {PaintConfig.MaxTotalPixels}), `
@@ -361,7 +378,9 @@ function PaintRenderer.attach(surface: Surface)
 		end
 	end
 
-	if image then
+	if meshState then
+		-- nothing else to set up; meshes are created as ink arrives
+	elseif image then
 		clearImage(image)
 		makeImageLabel(gui, image, 1)
 		view.mode = "image"
@@ -395,6 +414,9 @@ function PaintRenderer.detach(surface: Surface)
 		return
 	end
 	destroyDebugOverlay(view)
+	if view.meshState then
+		MeshInk.destroy(view.meshState)
+	end
 	if view.image then
 		imagePixels -= surface.imageW * surface.imageH
 		view.image:Destroy()
@@ -411,7 +433,9 @@ function PaintRenderer.drawSplat(surface: Surface, u: number, v: number, radiusS
 		return
 	end
 
-	if view.mode == "image" then
+	if view.meshState then
+		MeshInk.splat(view.meshState, u, v, radiusStuds, team)
+	elseif view.mode == "image" then
 		local px, py = PaintGrid.uvToPixel(surface, u, v)
 		local x0, y0, x1, y1 = InkShader.stamp(
 			view.mask :: buffer,
@@ -441,7 +465,9 @@ function PaintRenderer.clear(surface: Surface)
 	if not view then
 		return
 	end
-	if view.image then
+	if view.meshState then
+		MeshInk.clear(view.meshState)
+	elseif view.image then
 		clearImage(view.image)
 		buffer.fill(view.mask :: buffer, 0, 0)
 		view.dirty = nil
@@ -461,7 +487,9 @@ function PaintRenderer.redrawFromGrid(surface: Surface)
 	if not view then
 		return
 	end
-	if view.image then
+	if view.meshState then
+		MeshInk.loadFromGrid(view.meshState)
+	elseif view.image then
 		local w, h = surface.imageW, surface.imageH
 		local mask = view.mask :: buffer
 		local cells, cellsX, cellsY = surface.cells, surface.cellsX, surface.cellsY
@@ -497,15 +525,19 @@ function PaintRenderer.isGridDebugVisible(): boolean
 end
 
 function PaintRenderer.getStats()
-	local imageCount, fallbackCount = 0, 0
+	local meshCount, imageCount, fallbackCount = 0, 0, 0
 	for _, view in views do
-		if view.mode == "image" then
+		if view.mode == "mesh" then
+			meshCount += 1
+		elseif view.mode == "image" then
 			imageCount += 1
 		else
 			fallbackCount += 1
 		end
 	end
 	return {
+		mesh = MeshInk.getStats(),
+		meshSurfaces = meshCount,
 		imageSurfaces = imageCount,
 		fallbackSurfaces = fallbackCount,
 		imagePixels = imagePixels,

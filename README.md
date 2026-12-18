@@ -13,6 +13,9 @@ Roblox team shooter where you paint the map in your team's ink. The full design 
 | `src/shared/PaintGrid.lua` | `ReplicatedStorage/Shared/PaintGrid` | ModuleScript |
 | `src/client/Paint/PaintRenderer.lua` | `StarterPlayer/StarterPlayerScripts/Paint/PaintRenderer` | ModuleScript |
 | `src/client/Paint/InkShader.lua` | `StarterPlayer/StarterPlayerScripts/Paint/InkShader` | ModuleScript |
+| `src/client/Paint/InkMesher.lua` | `StarterPlayer/StarterPlayerScripts/Paint/InkMesher` | ModuleScript |
+| `src/client/Paint/MeshInk.lua` | `StarterPlayer/StarterPlayerScripts/Paint/MeshInk` | ModuleScript |
+| `assets/textures/*.png` | upload to Roblox (see "3D ink") | images |
 | `src/client/Paint/PaintPrototype.client.lua` | `StarterPlayer/StarterPlayerScripts/Paint/PaintPrototype` | LocalScript |
 | `tools/CreatePaintTestArea.lua` | paste into the Command Bar | (not a script) |
 | `tests/` | not used in Studio | Luau CLI tests |
@@ -23,7 +26,8 @@ Roblox team shooter where you paint the map in your team's ink. The full design 
 
 - **PaintGrid** (shared): the ownership grid. One `buffer` of `uint8` per surface (0 = neutral, 1 = team A, 2 = team B). It converts world position ↔ uv ↔ cell ↔ pixel and keeps per-team cell counts up to date as cells change, so reading coverage never loops over cells. It provides the spec's API: `worldToCell`, `cellToPixel`, `paintCircle`, `getCellAt`, `countCoverage`. From Milestone 2 the server runs the same module.
 - **PaintRenderer** (client): one `EditableImage` per surface, shown with a `SurfaceGui` and an `ImageLabel` on the paint face. If an image can't be created, that surface falls back to colored tiles, one per grid cell. It also has a debug overlay that draws the ownership grid on top of the paint.
-- **InkShader** (client): makes the paint look like thick, glossy ink (see "Ink look" below).
+- **MeshInk** and **InkMesher** (client): the default renderer. Ink is real 3D geometry, lit by the engine (see "3D ink" below).
+- **InkShader** (client): the image renderer's look. It is also used to stamp splat shapes for the mesh renderer.
 - **PaintPrototype** (client): the Milestone 1 driver. It handles click-to-paint and the coverage overlay. Milestone 2 replaces it with networked paint.
 
 ## Setup
@@ -70,7 +74,7 @@ Check these:
 tests/run.sh path/to/luau
 ```
 
-This uses the standalone [Luau CLI](https://github.com/luau-lang/luau/releases) and small mocks of `Vector3` and `CFrame` to test PaintGrid's math: coordinate round-trips, circle painting, count bookkeeping against a full recount, edge clipping, coverage filtering and `getCellAt`. It also tests InkShader: flat ink keeps the exact team color, lit rims are brighter, the shadow falls on the right side, splat shapes are deterministic, and shading part of a surface matches shading all of it.
+This uses the standalone [Luau CLI](https://github.com/luau-lang/luau/releases) and small mocks of `Vector3` and `CFrame` to test PaintGrid's math: coordinate round-trips, circle painting, count bookkeeping against a full recount, edge clipping, coverage filtering and `getCellAt`. It also tests InkMesher: the outline area matches the splat, triangles face up, rim normals point outward, flat areas are merged, chunk borders match exactly, two teams meet with no gap, and noisy paint stays under the triangle limit. And it tests InkShader: flat ink keeps the exact team color, lit rims are brighter, the shadow falls on the right side, splat shapes are deterministic, and shading part of a surface matches shading all of it.
 
 ## Known unknowns
 
@@ -88,9 +92,61 @@ This uses the standalone [Luau CLI](https://github.com/luau-lang/luau/releases) 
 
 `MaxTotalPixels` (4.2M px, about 16 MB) caps the total; surfaces past it fall back to tiles. Phones may need 4 px/stud; that's for the Milestone 9 mobile pass.
 
-## Ink look
+## 3D ink (default renderer)
 
-Roblox doesn't let game scripts set `SurfaceAppearance` normal or roughness maps at runtime: those properties are `PluginSecurity`. So paint can't have real reflections. Instead, `InkShader` bakes the lighting into the paint image:
+`Config/Paint.Renderer = "Mesh"` draws ink as thin 3D geometry 0.02 studs above each surface. Roblox lights it like any other part, so it gets:
+- highlights and sky reflections that move with the camera
+- real shadows on the ink
+- the material's surface texture
+- edges that are smooth at any distance, with no pixels
+
+How it works:
+- Splats are stamped into a per-surface mask (4 samples per stud).
+- `InkMesher` blurs each team's mask and traces the outline with marching squares, so edges are smooth curves.
+- Inside the outline it builds a rounded bead, `Thickness` studs tall. Normals come from the bead's slope, so chunks join without seams. Flat areas are merged into long quads.
+- Each surface is split into 16×16-stud chunks, with one `EditableMesh` + `MeshPart` per chunk per team. Chunks touched by paint are rebuilt within `RebuildMsPerFrame`.
+- The ink MeshParts have `CanCollide`, `CanQuery` and `CanTouch` off, so raycasts and movement only ever hit the real surfaces.
+- If this client can't create EditableMeshes, each surface falls back to the image renderer, then to tiles.
+
+Settings are in `Config/Paint.Mesh`: sample density, chunk size, edge softness, thickness, material, reflectance, texture scale, time budget.
+
+### Making it look wet: the "Ink" material
+
+The repo has original, seamlessly tiling textures, made by `tools/make_ink_textures.py`:
+- `assets/textures/ink_normal.png`: liquid ripples (tangent-space, OpenGL format, which is what Roblox expects)
+- `assets/textures/ink_roughness.png`: mostly very smooth
+
+To use them:
+1. In Studio, open **View → Asset Manager → Bulk Import** and import both PNGs. Copy their asset IDs.
+2. In Explorer, right-click **MaterialService → Insert Object → MaterialVariant**. Set:
+   - `Name` = `Ink`
+   - `BaseMaterial` = `SmoothPlastic`
+   - `NormalMap` = the normal map ID
+   - `RoughnessMap` = the roughness map ID
+   - `StudsPerTile` = 4
+   
+   Leave `ColorMap` empty so the team color shows.
+3. Set `Config/Paint.Mesh.MaterialVariant = "Ink"`.
+
+This lives in the place file, not in Rojo, so save the place.
+
+For the shiniest result, use **Lighting → Technology = Future** and keep `EnvironmentSpecularScale` at 1.
+
+To preview the geometry outside Studio, run this. It's a rough software render from two angles, not Roblox's lighting:
+
+```bash
+INK_MESH_DUMP=1 tests/run.sh path/to/luau | python3 tests/preview_mesh.py mesh.png
+```
+
+### Not verified yet (needs Studio)
+- **Performance on real clients:** watch the panel's "Ink meshes" line (rebuild ms, queued chunks). One chunk rebuild is a few ms of Luau plus the engine's mesh upload.
+- **Mesh bounds:** I keep each mesh's bounds fixed (two tiny hidden triangles at opposite corners) so the MeshPart never rescales when the ink changes. The docs don't say how MeshParts react to bounds changes, so this is a precaution.
+- **The normal map needs tangents:** Roblox's docs say normal maps need mesh tangents. If the "Ink" material's ripples don't show, runtime meshes probably don't get them. Then we'd fake ripples in geometry or drop the texture.
+- **Editable memory on phones:** each chunk with ink is one EditableMesh. The device budget is unknown, so check during the mobile pass.
+
+## Image renderer look (Renderer = "Image")
+
+This is the fallback when EditableMesh isn't available. Roblox doesn't let game scripts set `SurfaceAppearance` normal or roughness maps at runtime: those properties are `PluginSecurity`. So an image can't have real reflections. Instead, `InkShader` bakes the lighting into the paint image:
 
 - Each image surface keeps a per-pixel team mask. Splats are stamped into it with wobbly edges and a few droplets. Each splat's shape comes from its position, so every client draws it the same way.
 - A blur of the mask gives a height field: raised in the middle, sloping down at the edges. The shader lights that with the sun's direction (`Lighting:GetSunDirection()`). The result is highlights on rims facing the sun, darker rims facing away, and a soft drop shadow on the bare floor.
@@ -108,4 +164,5 @@ INK_PREVIEW=1 tests/run.sh path/to/luau | python3 tests/preview.py ink.png
 ## Changes from the spec layout
 - Added `Shared/Config/Paint.lua` to hold paint settings: pixel and cell density, the pixel budget, tag names.
 - Default `PixelsPerStud` is 8 instead of the suggested 4 (see above).
+- **Ink is rendered as 3D meshes by default** (`Renderer = "Mesh"`), not EditableImage as section 4.2 of the spec says. The EditableImage renderer is kept as the fallback. Approved by the developer for the shiny, camera-reactive look.
 - `PaintRenderer` is a ModuleScript rather than a LocalScript, so other client scripts can call it. The prototype LocalScript drives it for now; Milestone 2's networking will too.

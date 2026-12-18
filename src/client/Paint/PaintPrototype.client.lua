@@ -241,7 +241,7 @@ local label = Instance.new("TextLabel")
 label.Name = "Stats"
 label.AnchorPoint = Vector2.new(0, 0)
 label.Position = UDim2.fromOffset(12, 12)
-label.Size = UDim2.fromOffset(470, 186)
+label.Size = UDim2.fromOffset(520, 204)
 label.BackgroundColor3 = Color3.new(0, 0, 0)
 label.BackgroundTransparency = 0.35
 label.BorderSizePixel = 0
@@ -293,7 +293,8 @@ local function updateOverlay()
 		`Team: {colored(Teams.getName(currentTeam), Teams.getColor(currentTeam))}   Brush: {brushRadius} studs`,
 		`Coverage: {table.concat(coverage, " | ")}`,
 		`Scoring cells: {total}`,
-		`Surfaces: {stats.imageSurfaces} image, {stats.fallbackSurfaces} fallback`,
+		`Surfaces: {stats.meshSurfaces} mesh, {stats.imageSurfaces} image, {stats.fallbackSurfaces} fallback`,
+		`Ink meshes: {stats.mesh.meshes}, {stats.mesh.triangles} tris, rebuild {string.format("%.2f", stats.mesh.lastRebuildMs)} ms, {stats.mesh.queuedChunks} chunks queued`,
 		`Pixels: {formatPixels(stats.imagePixels)} / {formatPixels(stats.maxPixels)}`
 			.. (if stats.debugPixels > 0 then ` (+{formatPixels(stats.debugPixels)} grid)` else ""),
 		`Floor rotation: {PaintGrid.getFaceRotation("Top")} (O to cycle)   Density: {PaintConfig.PixelsPerStud} px/stud`,

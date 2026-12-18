@@ -28,8 +28,28 @@ return {
 	TopFaceRotation = 1,
 	BottomFaceRotation = 0,
 
-	-- How the ink looks (client only, see Paint/InkShader). Lighting is baked
+	-- "Mesh": ink is real 3D geometry, lit by the engine (moving highlights,
+	-- reflections, material texture, no pixels). Falls back to "Image" per
+	-- surface if EditableMesh isn't available.
+	-- "Image": flat EditableImage with baked shading (Look below).
+	Renderer = "Mesh",
+
+	Mesh = {
+		SamplesPerStud = 4, -- outline detail; 4 = 0.25-stud samples, smoothed between
+		ChunkStuds = 16, -- chunk size; smaller = faster rebuilds, more MeshParts
+		EdgeSoftness = 2, -- samples of blur: how rounded edges and blobs are
+		Thickness = 0.2, -- studs: height of the ink bead
+		Lift = 0.02, -- studs above the surface (avoids z-fighting)
+		Material = "SmoothPlastic", -- any Enum.Material name
+		MaterialVariant = "", -- name of a MaterialVariant in MaterialService, e.g. "Ink"
+		Reflectance = 0.12, -- sky reflections, 0..1
+		StudsPerTile = 4, -- UV scale for material textures
+		RebuildMsPerFrame = 4, -- time budget for rebuilding chunks each frame
+	},
+
+	-- Image renderer look (client only, see Paint/InkShader). Lighting is baked
 	-- into the paint image: raised rims, highlights, a drop shadow.
+	-- Wobble and Droplets also shape splats in the Mesh renderer.
 	Look = {
 		EdgeSoftness = 3, -- px: width of the rounded rim (at 8 px/stud, 3 = ~0.4 stud)
 		Bump = 3, -- how steep the rim looks
